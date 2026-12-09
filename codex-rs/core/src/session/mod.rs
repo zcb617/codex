@@ -4705,15 +4705,9 @@ impl Session {
         {
             return false;
         }
-        match &self.agent_runtime {
-            crate::agent::host::AgentRuntimeServices::Controller => matches!(
-                turn_context.session_source,
-                SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-            ),
-            crate::agent::host::AgentRuntimeServices::Host(_) => {
-                crate::agent::host::host_child_uses_shared_service_tier(self)
-            }
-        }
+        // Controller children keep the tier from their own role. A host provider can still
+        // publish one shared tier to its children.
+        crate::agent::host::host_child_uses_shared_service_tier(self)
     }
 
     #[expect(
