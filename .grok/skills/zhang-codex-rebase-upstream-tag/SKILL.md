@@ -49,6 +49,7 @@ Always answer the user in **中文**.
   - `upstream` → `https://github.com/openai/codex.git` (add if missing). **fetch only**. Never `git push upstream`, never `--force` to upstream, never push a branch or tag there.
 - Before any push, abort unless `git remote get-url --push origin` is exactly the fork URL above.
 - Source branch for custom work is usually the previous release branch, e.g. `dev/from-rust-v0.149.1` (or whatever is currently checked out / latest `dev/from-rust-v*`).
+- Take the publisher from the latest committed HEAD of that source branch, including fixes made after its release tag; do not silently replace it with an older tag's workflow. Apply the runner and target rules in section B to every new release branch.
 
 ## Inputs
 
@@ -83,19 +84,16 @@ These are the fork-local changes that must land on every new tag branch (names/s
 - `on.push.tags: rust-v*.*.*` plus `workflow_dispatch`
 - Jobs (parallel):
   - **Windows** `x86_64-pc-windows-msvc`: `codex`, `codex-code-mode-host`, `codex-windows-sandbox-setup`, `codex-command-runner` → sibling `dist/*.exe`. Job `timeout-minutes` is **240**. A cold 0.169 build compiled in about 111 minutes, then `Post Cache cargo` was cancelled at the 120-minute job cap. The upload had already succeeded, but the job result was `cancelled`, so the release job never ran.
-  - **Linux** `runs-on: ubuntu-26.04`（禁止 `ubuntu-latest`）。host build：`codex`、`codex-code-mode-host`。调用 `cargo build` 之前必须导出 `CFLAGS="-march=x86-64 -mtune=generic"` 和 `CXXFLAGS="-march=x86-64 -mtune=generic"`。26.04 的 gcc 默认 `x86-64-v3`（含 AVX）；没有 AVX 的老 CPU 会在进入主程序前非法指令退出。`-march=x86-64` 只要求 SSE2。不要再加别的 `-march`、`-mtune` 或目标 CPU 开关。
-  - **发布** `publish-github-release` 同样 `runs-on: ubuntu-26.04`。这个任务不编译，不要给它加 `CFLAGS`。
+  - **Linux** `runs-on: ubuntu-24.04`（禁止 `ubuntu-latest`）。host build：`codex`、`codex-code-mode-host`。调用 `cargo build` 之前必须导出 `CFLAGS="-march=x86-64 -mtune=generic"` 和 `CXXFLAGS="-march=x86-64 -mtune=generic"`，保留不支持 AVX 的旧 CPU 所需的 x86-64 基线。不要再加别的 `-march`、`-mtune` 或目标 CPU 开关。保留构建期间输出资源用量的诊断。
+  - **发布** `publish-github-release` 使用 `runs-on: ubuntu-26.04`。这个任务不编译，不要给它加 `CFLAGS`。
   - 标签推送编译 Windows、Linux、macOS x86_64。macOS arm64 不编译。只换 Linux 包时用 `workflow_dispatch`：`linux_only=true`，`release_tag` 填已有标签。Windows 和 macOS 任务跳过，发布步骤只用新的 Linux 压缩包覆盖该 Release 里的同名文件。不要为了换 Linux 包去推标签。
-  - **macOS** matrix `macos-latest` 当前只留 `x86_64-apple-darwin` → `codex` + `codex-code-mode-host`。Job `timeout-minutes` 仍是 **240**（x86_64 在 arm64 runner 上交叉编译，可能超过 2 小时）。
-    复制上一版 publisher 之后，若 arm64 还是启用状态，用 YAML 注释关掉，不要删行。已经是注释就保持。以后去掉注释即可恢复：
+  - 仅验证 Linux 编译时使用 `linux_build_only=true`，只上传 Linux artifact，不发布 Release；不得触发 Windows 或 macOS 构建。
+  - **macOS** 使用 `macos-15-intel` 原生构建 `x86_64-apple-darwin` → `codex` + `codex-code-mode-host`。Job `timeout-minutes` 保持 **240**。
+    复制上一版 publisher 之后，若 arm64 还是启用状态，用 YAML 注释关掉，不要删行。已经是注释就保持。将来恢复前须重新确定 runner 和目标配置，并恢复：
     - matrix 里 `target: aarch64-apple-darwin` 那一项
     - `publish-github-release` 里打包 `aarch64-apple-darwin.tar.gz`、以及 `require_files` 检查该产物的那几行
     x86_64 的编译和打包保持启用。发布任务在 arm64 仍是注释时不得再等待或检查 arm64 产物。
-<!-- 恢复 macOS arm64：去掉工作流里上述两处 YAML 注释，并把上面两条改回：
-  - 标签推送编译 Windows、Linux、两套 macOS。
-  - **macOS** matrix `macos-latest`: `aarch64-apple-darwin` + `x86_64-apple-darwin` → `codex` + `codex-code-mode-host`. Job `timeout-minutes` is **240** (x86_64 is cross-compiled on arm64 runners and can exceed 2h)
--->
-- After copying the previous publisher, set every `dtolnay/rust-toolchain@` ref to the `channel` in `codex-rs/rust-toolchain.toml`, and pass that file's `components`. The action installs the `@ref` compiler; it does not read `rust-toolchain.toml`. On the macOS job, also run `rustup target add "${{ matrix.target }}" --toolchain <channel>` so the x86_64 cross std is on that same compiler. A mismatch previously installed 1.95.0 while 0.164.0 required 1.99.1, and the x86_64 job died with `can't find crate for std`.
+- After copying the previous publisher, set every `dtolnay/rust-toolchain@` ref to the `channel` in `codex-rs/rust-toolchain.toml`, and pass that file's `components`. The action installs the `@ref` compiler; it does not read `rust-toolchain.toml`. On the macOS job, also run `rustup target add "${{ matrix.target }}" --toolchain <channel>` so the target std is on that same compiler. A mismatch previously installed 1.95.0 while 0.164.0 required 1.99.1, and the x86_64 job died with `can't find crate for std`.
 - Tag builds: `publish-github-release` waits for all platform jobs, packs archives, creates/updates the GitHub Release for that tag
 - The publish job does **not** checkout the repo; it must set `GH_REPO: ${{ github.repository }}` so `gh release` can see the fork
 - `workflow_dispatch` uploads platform artifacts (retention ~14 days) but does not create a Release
@@ -331,12 +329,12 @@ Confirm publishers:
 ```bash
 test -f .github/workflows/build-windows-codex.yml
 test ! -e .github/workflows/rust-release.yml
-rg -n 'rust-v\*\.\*\.\*|publish-github-release|GH_REPO|ubuntu-26\.04|ubuntu-latest|march=x86-64' .github/workflows/build-windows-codex.yml
+rg -n 'rust-v\*\.\*\.\*|publish-github-release|GH_REPO|ubuntu-24\.04|ubuntu-26\.04|macos-15-intel|ubuntu-latest|march=x86-64' .github/workflows/build-windows-codex.yml
 ```
 
 Fail the upgrade if `GH_REPO` is missing from the publish job. Without it, packing succeeds then `gh release` dies with `not a git repository`.
 
-Linux 构建任务和发布任务的 `runs-on` 必须是 `ubuntu-26.04`。文件里再出现 `ubuntu-latest` 就停止升版并改掉。Linux 的 `cargo build` 前必须有 `CFLAGS="-march=x86-64 -mtune=generic"` 和同样的 `CXXFLAGS`。缺了就停止升版并补上。规则见 section B。
+Linux 构建任务的 `runs-on` 必须是 `ubuntu-24.04`，发布任务是 `ubuntu-26.04`，macOS x86 构建任务是 `macos-15-intel`。Linux 的 `cargo build` 前必须有 `CFLAGS="-march=x86-64 -mtune=generic"` 和同样的 `CXXFLAGS`。与这些配置不符就停止升版并核对修改。规则见 section B。
 
 macOS arm64 必须保持注释（section B）：
 
@@ -431,7 +429,7 @@ After upgrade, `.github/workflows/build-windows-codex.yml` must:
 - [ ] `on.push.tags` is `rust-v*.*.*` (not a branch trigger)
 - [ ] `publish-github-release` exists, runs only when `github.ref_type == 'tag'`, and sets `GH_REPO`
 - [ ] Windows builds four bins (CLI + code-mode-host + two sandbox helpers); Windows job `timeout-minutes` is 240
-- [ ] Linux 与发布任务都是 `runs-on: ubuntu-26.04`，文件中没有 `ubuntu-latest`
+- [ ] Linux 使用 `ubuntu-24.04`，发布任务使用 `ubuntu-26.04`，macOS x86 使用 `macos-15-intel`
 - [ ] Linux 的 `cargo build` 前导出 `CFLAGS` 和 `CXXFLAGS`，值都是 `-march=x86-64 -mtune=generic`
 - [ ] Linux builds `codex` + `codex-code-mode-host`
 - [ ] macOS matrix 当前只编 x86_64（`codex` + `codex-code-mode-host`）；`timeout-minutes` 仍是 240。`aarch64-apple-darwin` 的 matrix 项和 Release 打包行是 YAML 注释，行还在（section B）
@@ -457,9 +455,9 @@ After upgrade, `.github/workflows/build-windows-codex.yml` must:
 | Tag push built the wrong commit / no Release | Tag was still the upstream object; retarget onto fork HEAD and `git push --force origin "refs/tags/$TAG"` (origin only) |
 | `rust-release` workflow started on the fork | Section C files came back; delete them, they cannot succeed here |
 | Publish job: `failed to run git: not a git repository` | Packing succeeded but `gh` had no repo; set `GH_REPO` on the publish job (do not re-run the old workflow file) |
-| macOS x86_64 job cancelled at 2h, rustc still running, no compile error | Cross-compile on `macos-latest` (arm64). Keep macos `timeout-minutes: 240`. Re-run of the old SHA keeps the old 120m cap; push the timeout commit and retarget the tag |
+| macOS x86_64 job cancelled at 2h, rustc still running, no compile error | Keep the `macos-15-intel` runner and `timeout-minutes: 240`. Re-running the old SHA keeps its old workflow configuration |
 | Windows job cancelled at 2h after the binaries uploaded | Compile finished, then `Post Cache cargo` hit `timeout-minutes: 120`. The job is `cancelled`, so publish does not run. Keep Windows `timeout-minutes: 240`. New commit; force-update origin `rust-v*` only |
-| macOS x86_64: `can't find crate for std` / target may not be installed | Publisher `@ref` is not `codex-rs/rust-toolchain.toml` `channel`, or the cross target was installed on a different compiler. Pin `dtolnay/rust-toolchain@<channel>`, then `rustup target add` that same toolchain. New commit; do not amend the upgrade commit. Force-update origin `rust-v*` only |
+| macOS x86_64: `can't find crate for std` / target may not be installed | Publisher `@ref` is not `codex-rs/rust-toolchain.toml` `channel`, or the target was installed on a different compiler. Pin `dtolnay/rust-toolchain@<channel>`, then `rustup target add` that same toolchain. New commit; do not amend the upgrade commit. Force-update origin `rust-v*` only |
 
 ## Out of scope
 
