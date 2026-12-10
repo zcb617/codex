@@ -142,7 +142,7 @@ jobs:
 
   build-linux-x64:
     name: Build codex (x86_64-unknown-linux-gnu)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     defaults:
       run:
@@ -163,7 +163,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: codex-rs
-          shared-key: linux-codex-cli-x86-64
+          shared-key: linux-codex-cli-ubuntu-24.04-x86-64
 
       - name: Configure rusty_v8 artifacts
         id: rusty_v8
@@ -198,10 +198,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # ubuntu-26.04 gcc defaults to x86-64-v3. That puts AVX into
-          # aws-lc's CPUID constructor, which runs before main.
+          # Keep native dependencies compatible with the x86-64 baseline.
           export CFLAGS="-march=x86-64 -mtune=generic"
           export CXXFLAGS="-march=x86-64 -mtune=generic"
+          # Print resource usage while the build is running: a runner shutdown
+          # can prevent subsequent diagnostic steps from executing.
+          (
+            sleep_pid=""
+            trap 'if [[ -n "$sleep_pid" ]]; then kill "$sleep_pid" 2>/dev/null || true; fi; exit 0' TERM
+            while true; do
+              echo "Resource usage at $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+              free -h
+              df -h / "$PWD"
+              if [[ -r /sys/fs/cgroup/memory.events ]]; then
+                cat /sys/fs/cgroup/memory.events
+              fi
+              ps -eo pid,ppid,rss,comm --sort=-rss | head -n 11 || true
+              sleep 60 &
+              sleep_pid=$!
+              wait "$sleep_pid" || true
+              sleep_pid=""
+            done
+          ) &
+          monitor_pid=$!
+          trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
           cargo build --release --target x86_64-unknown-linux-gnu \
             --bin codex \
             --bin codex-code-mode-host
