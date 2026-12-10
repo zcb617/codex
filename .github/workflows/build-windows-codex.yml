@@ -257,14 +257,13 @@ jobs:
   build-macos:
     name: Build codex (${{ matrix.target }})
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.linux_only != true }}
-    runs-on: macos-latest
-    # macos-latest is arm64; x86_64 is cross-compiled and can exceed 2h.
+    runs-on: macos-15-intel
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         include:
-          # macOS arm64 paused; uncomment to build again.
+          # macOS arm64 paused; review the runner before enabling it again.
           # - target: aarch64-apple-darwin
           #   artifact_name: codex-aarch64-apple-darwin
           - target: x86_64-apple-darwin
@@ -278,8 +277,6 @@ jobs:
 
       # @ref is the compiler this action installs. It does not read
       # codex-rs/rust-toolchain.toml. Keep it equal to that file's channel.
-      # macos-latest is arm64. Passing targets to the action has not been
-      # enough to put x86_64 std on the toolchain cargo actually runs.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.1
         with:
@@ -294,7 +291,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: codex-rs
-          shared-key: macos-codex-cli-${{ matrix.target }}
+          shared-key: macos-15-intel-codex-cli-${{ matrix.target }}
 
       - name: Configure rusty_v8 artifacts
         id: rusty_v8
