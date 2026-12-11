@@ -75,19 +75,12 @@ pub(crate) async fn prepare_agent_spawn_config(
         options.reasoning_effort,
     )
     .await?;
-    let shares_service_tier = match &session.agent_runtime {
-        AgentRuntimeServices::Controller => true,
-        AgentRuntimeServices::Host(services) => services.service_tier.is_some(),
-    };
-    if !shares_service_tier
-        && turn
-            .initial_settings
-            .spawn_service_tier_override()
-            .is_none()
-    {
-        // Inherit the parent's thread preference before applying child role overrides.
-        config.service_tier = session.thread_settings_snapshot().await.service_tier;
-    }
+    // Child sessions start from the default tier in the shared config, then apply their role.
+    // A host that installs a shared tier provider still owns that tier. Controller Fast does not.
+    let shares_host_service_tier = matches!(
+        &session.agent_runtime,
+        AgentRuntimeServices::Host(services) if services.service_tier.is_some()
+    );
     if !options.full_history_fork
         || (options.version == SpawnConfigVersion::V2 && options.role_name.is_some())
     {
@@ -104,7 +97,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     let requested_tier = options
         .service_tier
         .filter(|_| turn.config.multi_agent_v2.expose_spawn_agent_service_tier);
-    if shares_service_tier || requested_tier.is_some() {
+    if shares_host_service_tier || requested_tier.is_some() {
         apply_spawn_agent_service_tier(session, &mut config, requested_tier.as_deref()).await?;
     }
     apply_spawn_agent_runtime_overrides(&mut config, turn)?;
@@ -158,13 +151,13 @@ pub(crate) fn build_agent_resume_config(turn: &TurnContext) -> Result<Config, St
     Ok(config)
 }
 
+/// Builds a child-owned default tier baseline shared by spawn and resume config snapshots.
 fn build_agent_shared_config(turn: &TurnContext) -> Result<Config, String> {
     let base_config = turn.config.clone();
     let mut config = (*base_config).clone();
-    // Both spawn and resume need the ordinary tier, even when the caller uses its own.
-    if let Some(tier) = turn.initial_settings.spawn_service_tier_override() {
-        config.service_tier.clone_from(&tier.inherited_service_tier);
-    }
+    // Spawn and resume start from the ordinary default tier. Role config is applied later.
+    // An explicit spawn override stays on the child request and must not become this baseline.
+    config.service_tier = Some(SERVICE_TIER_DEFAULT_REQUEST_VALUE.to_string());
     if config
         .features
         .enabled(Feature::SubagentDefaultContextLimits)
