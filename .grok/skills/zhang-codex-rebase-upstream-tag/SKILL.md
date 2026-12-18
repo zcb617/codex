@@ -18,7 +18,7 @@ Automate the recurring upgrade and CLI publish for **this** Codex fork (`zcb617/
 
 1. Base on upstream `rust-vX.Y.Z`
 2. Create `dev/from-rust-vX.Y.Z`
-3. Port local custom commits (PostCompact + skills metadata budget + daemon auto-start stays off + independent subagent service tiers + fork CLI publisher)
+3. 先让上一版 `dev/from-rust-v*` 与 origin 一致；不一致就先同步。再移植同步后的分支尖端（PostCompact + skills metadata budget + daemon auto-start stays off + independent subagent service tiers + fork CLI publisher，以及该尖端上发布标签之后的修复）
 4. Delete the upstream release workflows that the new tag brings back
 5. Locally verify files, constants, workflows, and the merged source, then commit
 6. Push the branch and retarget `rust-vX.Y.Z` onto **fork HEAD** of **origin only** (`zcb617/codex`) so Actions publishes the GitHub Release. Do not ask. Never push to `upstream`.
@@ -49,7 +49,7 @@ Always answer the user in **中文**.
   - `upstream` → `https://github.com/openai/codex.git` (add if missing). **fetch only**. Never `git push upstream`, never `--force` to upstream, never push a branch or tag there.
 - Before any push, abort unless `git remote get-url --push origin` is exactly the fork URL above.
 - Source branch for custom work is usually the previous release branch, e.g. `dev/from-rust-v0.149.1` (or whatever is currently checked out / latest `dev/from-rust-v*`).
-- Take the publisher from the latest committed HEAD of that source branch, including fixes made after its release tag; do not silently replace it with an older tag's workflow. Apply the runner and target rules in section B to every new release branch.
+- 移植前必须先完成步骤 2：本地源分支与 `origin` 上的同名分支 SHA 一致。发布器、脚本和锁定文件都取同步后的分支尖端，包括发布标签之后的修复。不要用本机旧提交，也不要用已经落后于该分支的发布标签代替它。Apply the runner and target rules in section B to every new release branch.
 
 ## Inputs
 
@@ -98,7 +98,7 @@ These are the fork-local changes that must land on every new tag branch (names/s
 - The publish job does **not** checkout the repo; it must set `GH_REPO: ${{ github.repository }}` so `gh release` can see the fork
 - `workflow_dispatch` uploads platform artifacts (retention ~14 days) but does not create a Release
 
-Copy this file from the previous fork branch. Do not convert it back to a branch trigger.
+Copy this file from the synced source branch tip in step 2. Do not convert it back to a branch trigger.
 
 ### C. Upstream release workflows that must stay deleted
 
@@ -194,12 +194,26 @@ git rev-parse rust-vX.Y.Z^{commit}
 
 Confirm the tag exists. If missing, stop and tell the user.
 
-### 2. Identify custom commits on the source branch
+### 2. Sync the source branch with origin, then identify custom commits
+
+移植来源是上一版 `dev/from-rust-v*` 的 **origin 分支尖端**。本机提交和 origin 不一致时，先同步，再与上游新标签合并。不要拿本机旧提交或发布标签做移植。0.179.0 就是用了本地 `578c99a640`，而 origin `dev/from-rust-v0.178.0` 已经是 `e4bfc6d60a`。
 
 ```bash
-# Example: previous branch was based on rust-v0.149.1
-git log --oneline rust-v0.149.1..dev/from-rust-v0.149.1
-git diff --name-only rust-v0.149.1..dev/from-rust-v0.149.1
+PREV=dev/from-rust-v0.178.0
+git fetch origin "$PREV"
+git rev-parse "$PREV" "origin/$PREV"
+```
+
+- 两个 SHA 相同：继续。
+- 本地是 `origin/$PREV` 的祖先：快进本地分支。当前不在该分支上时用 `git branch -f "$PREV" "origin/$PREV"`；正在该分支上且工作区干净时用 `git merge --ff-only "origin/$PREV"`。快进后两个 SHA 必须相同。
+- 本地有 origin 没有的提交，或两边分叉：停止升版，列出两侧提交。不要丢本地提交，也不要用其中任意一侧去合并上游。
+
+同步之后才列出定制内容。范围是同步后的尖端相对上一版上游基线的全部差异，包含发布标签之后的脚本、`Cargo.lock` 和发布工作流修复。不要只挑最初那条「同步上游」提交。
+
+```bash
+# PREV 已经与 origin/$PREV 相同。基线是上一版上游提交，不是发布标签。
+git log --oneline <上一版上游基线>.."$PREV"
+git diff --name-only <上一版上游基线>.."$PREV"
 ```
 
 Prefer a **small clean set** on the new branch rather than replaying every intermediate CI rename:
@@ -208,12 +222,13 @@ Prefer a **small clean set** on the new branch rather than replaying every inter
 |------|-------------|
 | PostCompact feature commit(s) | Intermediate “point CI at 0.144.x / 0.145.x” branch-trigger renames |
 | Hooks API adapt commit (if separate) | `v*.*.*` / `dev/from-rust-v*` tag-trigger experiments |
-| Docs for PostCompact | Redundant lockfile thrash from old minor versions |
+| Docs for PostCompact | 同步后尖端已经不再携带的旧锁定文件抖动 |
 | Skills metadata budget (content-port if paths drifted) | Blind cherry-pick of old `Increase skills metadata context budget` SHA when files moved |
 | `daemon_auto_start` 保持默认关闭（section E） | 把上游默认打开的后台服务原样留下 |
 | 父子代理服务等级独立（section F） | 父代理 Fast 覆盖子代理角色配置 |
 | Final fork CLI publisher (`build-windows-codex.yml` on `rust-v*.*.*` **with `GH_REPO`**) | Stacked tiny workflow edits; publisher copies that omit `GH_REPO` |
 | Drop-upstream-release-workflows commit | — |
+| 同步后尖端上、发布标签之后仍在的脚本和 `Cargo.lock` | 用发布标签或本机旧提交代替 origin 尖端 |
 
 Optional: save the current publisher before switching:
 
@@ -269,8 +284,9 @@ Cherry-pick 带过来的旧提交说明作废，最终说明只按第 7 步。
 
 ### 5. Cargo.lock hygiene
 
-- Prefer the **tag’s** `codex-rs/Cargo.lock` unless source changes require real dependency updates.
-- If an old adapt commit dragged in a previous minor lockfile, restore:
+- 同步后的源分支尖端如果改过 `codex-rs/Cargo.lock`，这是要移植的依赖变更，按新标签上的依赖关系保留，不要当成旧的锁定文件抖动丢掉。
+- 源分支没有锁定文件变更时，用新标签的 `codex-rs/Cargo.lock`。
+- If an old adapt commit dragged in a previous minor lockfile and the synced tip does not still carry that change, restore:
 
 ```bash
 git checkout rust-vX.Y.Z -- codex-rs/Cargo.lock
@@ -442,6 +458,7 @@ After upgrade, `.github/workflows/build-windows-codex.yml` must:
 | Symptom | Action |
 |---------|--------|
 | Tag missing | `git ls-remote --tags upstream 'rust-v*'` and confirm with user |
+| 上一版 `dev/from-rust-v*` 本地 SHA 和 origin 不同 | 按步骤 2 先 fetch。落后就快进到 origin，再移植该尖端。分叉或本地独有提交则停止 |
 | Cherry-pick conflict in tests | Keep upstream tests + PostCompact tests side by side |
 | Type errors on `additional_contexts` | Follow current `session_start.rs` / `user_prompt_submit.rs` patterns |
 | Workflow missing on tag branch | Re-add section B from previous branch |
@@ -475,6 +492,8 @@ PREV=dev/from-rust-v0.149.1   # adjust
 BRANCH=dev/from-rust-v0.150.0
 
 git fetch upstream tag "$TAG" --no-tags
+git fetch origin "$PREV"
+# 本地 PREV 与 origin/$PREV 必须同一 SHA；落后则快进，分叉则停止
 git checkout -b "$BRANCH" "$TAG"
 # cherry-pick PostCompact feature/adapt/docs...
 # port skills metadata budget (16_000 / 4%) by content if needed
