@@ -51,7 +51,6 @@ V8_INPUTS = {
 CANARY_PATH_PATTERNS = V8_INPUTS | {
     ".github/scripts/rusty_v8_bazel.py",
     ".github/scripts/rusty_v8_module_bazel.py",
-    ".github/workflows/rusty-v8-release.yml",
 }
 CARGO_PATH_PATTERNS = V8_INPUTS | {
     ".github/actions/build-cargo-v8/**",
@@ -69,7 +68,6 @@ WINDOWS_SOURCE_BUILD_PATHS = {
     ".github/scripts/rusty_v8_module_bazel.py",
     ".github/scripts/setup-dev-drive.ps1",
     ".github/scripts/v8_canary_changes.py",
-    ".github/workflows/rusty-v8-release.yml",
     ".github/workflows/v8-canary.yml",
     "patches/v8_array_sort_elements_kind.patch",
 }
